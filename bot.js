@@ -250,19 +250,24 @@ async function forwardMediaToOwner(activeSock, mediaBundle, sourceLabel, modeLab
     return null;
 }
 
-function cleanupSocket() {
+function clearReconnectTimer() {
     if (reconnectTimer) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
     }
-    if (!sock) return;
+}
+
+function cleanupSocket(targetSock = sock) {
+    if (!targetSock) return;
     try {
-        sock.ev.removeAllListeners('creds.update');
-        sock.ev.removeAllListeners('connection.update');
-        sock.ev.removeAllListeners('messages.upsert');
-        sock.end(undefined);
+        targetSock.ev.removeAllListeners('creds.update');
+        targetSock.ev.removeAllListeners('connection.update');
+        targetSock.ev.removeAllListeners('messages.upsert');
+        targetSock.end(undefined);
     } catch (_) {}
-    sock = null;
+    if (sock === targetSock) {
+        sock = null;
+    }
 }
 
 async function sendPairingConfirmation(activeSock) {
@@ -301,13 +306,15 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
     isStarting = true;
 
     try {
+        clearReconnectTimer();
+
         const cleanedNumber = pairingNumber
             ? String(pairingNumber).replace(/[^0-9]/g, '')
             : null;
 
         if (cleanedNumber) {
             welcomeSentForSession = false;
-            cleanupSocket();
+            cleanupSocket(sock);
             if (fs.existsSync(AUTH_FOLDER)) {
                 fs.rmSync(AUTH_FOLDER, { recursive: true, force: true });
             }
@@ -319,8 +326,7 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
         const { state, saveCreds } = await useMultiFileAuthState(AUTH_FOLDER);
         const { version } = await fetchLatestBaileysVersion();
 
-        cleanupSocket();
-
+        const previousSock = sock;
         const currentSock = makeWASocket({
             version,
             logger: pino({ level: 'silent' }),
@@ -332,6 +338,8 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
         });
 
         sock = currentSock;
+        cleanupSocket(previousSock);
+
         currentSock.ev.on('creds.update', saveCreds);
 
         currentSock.ev.on('connection.update', async (update) => {
@@ -343,6 +351,7 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
             }
 
             if (connection === 'open') {
+                clearReconnectTimer();
                 const targets = getOwnerTargets(currentSock);
                 const phoneTarget = targets.find((t) => t.endsWith('@s.whatsapp.net')) || targets[0] || null;
                 console.log('LANEZ VIEW ONCE UNLOCKED SYSTEMS connected:', phoneTarget || 'unknown');
@@ -375,9 +384,11 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
                     return;
                 }
 
+                clearReconnectTimer();
                 reconnectTimer = setTimeout(() => {
+                    if (currentSock !== sock) return;
                     startBot().catch((err) => console.error('Reconnect error:', err.message));
-                }, 3000);
+                }, 4000);
             }
         });
 
@@ -436,18 +447,10 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
 
                     if (body === `${PREFIX}ping`) {
                         const start = Date.now();
-                        const sent = await currentSock.sendMessage(
-                            from,
-                            { text: 'Checking latency...' },
-                            { quoted: msg }
-                        );
+                        await currentSock.sendMessage(from, { text: 'Checking latency...' }, { quoted: msg });
                         const latency = Date.now() - start;
                         const reply = `Pong!\nLatency: ${latency}ms\nAuto-Save: ${botConfig.autoSave ? 'ON' : 'OFF'}\nPowered by @lanez`;
-                        try {
-                            await currentSock.sendMessage(from, { text: reply, edit: sent.key });
-                        } catch (_) {
-                            await currentSock.sendMessage(from, { text: reply }, { quoted: msg });
-                        }
+                        await currentSock.sendMessage(from, { text: reply }, { quoted: msg });
                         continue;
                     }
 
@@ -474,7 +477,6 @@ Auto-Save: ${state.autoSave ? 'ON' : 'OFF'}`;
                         continue;
                     }
 
-                    // Reply-to-save command: .ok
                     if (body === `${PREFIX}ok`) {
                         const quoted = extractQuotedMessage(msg.message);
                         if (!quoted) {
