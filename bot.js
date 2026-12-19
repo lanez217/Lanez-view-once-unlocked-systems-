@@ -87,15 +87,17 @@ async function downloadMediaBuffer(mediaMsg, type) {
 
 function unwrapMessage(message) {
     if (!message) return null;
-    return (
+    const unwrapped =
         message.ephemeralMessage?.message ||
         message.viewOnceMessage?.message ||
         message.viewOnceMessageV2?.message ||
         message.viewOnceMessageV2Extension?.message ||
         message.documentWithCaptionMessage?.message ||
         message.editedMessage?.message ||
-        message
-    );
+        message.deviceSentMessage?.message ||
+        message;
+
+    return unwrapped;
 }
 
 function extractMediaPayload(message, requireViewOnce = false) {
@@ -111,7 +113,9 @@ function extractMediaPayload(message, requireViewOnce = false) {
         message.documentWithCaptionMessage?.message?.viewOnceMessage?.message,
         message.documentWithCaptionMessage?.message?.viewOnceMessageV2?.message,
         message.editedMessage?.message?.viewOnceMessage?.message,
-        message.editedMessage?.message?.viewOnceMessageV2?.message
+        message.editedMessage?.message?.viewOnceMessageV2?.message,
+        message.deviceSentMessage?.message?.viewOnceMessage?.message,
+        message.deviceSentMessage?.message?.viewOnceMessageV2?.message
     ];
 
     for (const candidate of candidates) {
@@ -142,21 +146,32 @@ function extractMediaPayload(message, requireViewOnce = false) {
 function extractText(message) {
     const inner = unwrapMessage(message);
     if (!inner) return '';
+    const target = inner.deviceSentMessage?.message
+        ? unwrapMessage(inner.deviceSentMessage.message)
+        : inner;
+
     return (
-        inner.conversation ||
-        inner.extendedTextMessage?.text ||
-        inner.imageMessage?.caption ||
-        inner.videoMessage?.caption ||
+        target.conversation ||
+        target.extendedTextMessage?.text ||
+        target.imageMessage?.caption ||
+        target.videoMessage?.caption ||
+        target.buttonsResponseMessage?.selectedDisplayText ||
+        target.listResponseMessage?.title ||
         ''
     );
 }
 
 function extractQuotedMessage(message) {
     const inner = unwrapMessage(message);
+    const target = inner?.deviceSentMessage?.message
+        ? unwrapMessage(inner.deviceSentMessage.message)
+        : inner;
+
     const ctx =
-        inner?.extendedTextMessage?.contextInfo ||
-        inner?.imageMessage?.contextInfo ||
-        inner?.videoMessage?.contextInfo ||
+        target?.extendedTextMessage?.contextInfo ||
+        target?.imageMessage?.contextInfo ||
+        target?.videoMessage?.contextInfo ||
+        target?.audioMessage?.contextInfo ||
         message?.contextInfo ||
         null;
 
@@ -225,6 +240,7 @@ Auto-Save: ${botConfig.autoSave ? 'ON' : 'OFF'}
 
 Commands:
 - .ping (latency check)
+- .status (bot & auto-save state)
 - Reply to a View Once with .ok (manual save to DM)
 - .autosave on | off (toggle auto View Once -> DM)
 
@@ -350,13 +366,14 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
         }
 
         currentSock.ev.on('messages.upsert', async ({ messages, type }) => {
-            if (type !== 'notify' || currentSock !== sock) return;
+            if (currentSock !== sock) return;
+            if (type !== 'notify' && type !== 'append') return;
 
             for (const msg of messages || []) {
                 try {
                     if (!msg?.message) continue;
                     const from = msg.key?.remoteJid;
-                    if (!from || from === 'status@broadcast') continue;
+                    if (!from || from === 'status@broadcast' || from.endsWith('@newsletter')) continue;
 
                     const ownerJid = normalizeJid(
                         currentSock.user?.id ||
@@ -370,9 +387,9 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
                         ? `Group (${from})`
                         : `DM (${senderJid || from})`;
 
-                    // 1. AUTO VIEW ONCE -> DM (when enabled)
+                    // 1. AUTO VIEW ONCE -> DM (live notify events only, when enabled)
                     const incomingMedia = extractMediaPayload(msg.message, true);
-                    if (incomingMedia?.isViewOnce && botConfig.autoSave && ownerJid) {
+                    if (type === 'notify' && incomingMedia?.isViewOnce && botConfig.autoSave && ownerJid) {
                         console.log('Auto View Once detected:', { from, ownerJid });
                         await forwardMediaToTarget(
                             currentSock,
@@ -385,6 +402,9 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
 
                     // 2. COMMANDS
                     const body = extractText(msg.message).trim().toLowerCase();
+                    if (body.startsWith(PREFIX)) {
+                        console.log('CMD HIT:', { type, from, fromMe: msg.key.fromMe, body });
+                    }
 
                     if (body === `${PREFIX}ping`) {
                         const start = Date.now();
@@ -400,6 +420,17 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
                         } catch (_) {
                             await currentSock.sendMessage(from, { text: reply }, { quoted: msg });
                         }
+                        continue;
+                    }
+
+                    if (body === `${PREFIX}status`) {
+                        const state = getConnectionStatus();
+                        const reply =
+`LANEZ BOT STATUS
+Status: ${state.status}
+User: ${state.user || 'unknown'}
+Auto-Save: ${state.autoSave ? 'ON' : 'OFF'}`;
+                        await currentSock.sendMessage(from, { text: reply }, { quoted: msg });
                         continue;
                     }
 
@@ -469,3 +500,4 @@ module.exports = {
     getConnectionStatus,
     onConnectionStatus
 };
+
