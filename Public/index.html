@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LANEZ VIEW ONCE UNLOCKED SYSTEMS</title>
+<script src="/socket.io/socket.io.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#050a08;--line:rgba(255,255,255,.09);--ink:#f2f7f4;--muted:#93a89d;--main:#00e676;--main2:#00bfa5}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Plus Jakarta Sans",sans-serif;background:var(--bg);color:var(--ink);min-height:100vh;overflow-x:hidden}
+body:before,body:after{content:"";position:fixed;width:540px;height:540px;border-radius:50%;filter:blur(120px);z-index:-1;animation:float 9s ease-in-out infinite alternate}
+body:before{background:rgba(0,230,118,.17);top:-190px;left:15%}
+body:after{background:rgba(0,191,165,.15);right:-170px;top:10%;animation-delay:-4s}
+@keyframes float{to{transform:translateY(55px) scale(1.07)}}
+.wrap{max-width:980px;margin:auto;padding:0 18px 56px}
+.reveal{opacity:0;transform:translateY(24px);animation:up .8s cubic-bezier(.2,.8,.2,1) forwards}
+.d1{animation-delay:.08s}.d2{animation-delay:.16s}.d3{animation-delay:.24s}.d4{animation-delay:.32s}
+@keyframes up{to{opacity:1;transform:translateY(0)}}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:20px 0;border-bottom:1px solid var(--line)}
+.brand{font-family:"Space Grotesk";font-weight:700;font-size:15px}.brand span,.green{color:var(--main)}
+.pill{display:flex;align-items:center;gap:8px;color:var(--main);border:1px solid rgba(0,230,118,.35);background:rgba(0,230,118,.08);padding:7px 13px;border-radius:999px;font-size:12px;font-weight:800}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--main);animation:pulse 1.8s infinite}
+@keyframes pulse{70%{box-shadow:0 0 0 9px transparent}100%{box-shadow:0 0 0 0 transparent}}
+.hero{text-align:center;padding:52px 0 28px;opacity:0;animation:up .8s cubic-bezier(.2,.8,.2,1) .08s forwards,heroFloat 5s ease-in-out 1.2s infinite}
+@keyframes heroFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
+.tag{color:var(--main);font-family:"Space Grotesk";font-size:11px;font-weight:700;animation:tagGlow 2s ease-in-out infinite alternate}
+@keyframes tagGlow{from{opacity:.65;letter-spacing:2.5px}to{opacity:1;letter-spacing:3.2px}}
+h1{font-family:"Space Grotesk";font-size:clamp(34px,7vw,64px);line-height:1.02;margin:12px 0;letter-spacing:-1px}
+h1 span{background:linear-gradient(90deg,#ccffe3,var(--main),var(--main2),#ccffe3);background-size:200% auto;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shineText 3s linear infinite}
+@keyframes shineText{to{background-position:200% center}}
+.hero p{color:var(--muted);max-width:620px;margin:auto;line-height:1.6}
+code{color:var(--main);background:rgba(0,230,118,.1);padding:2px 7px;border-radius:6px;font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:24px 0}
+.card,.panel{position:relative;overflow:hidden;background:linear-gradient(145deg,rgba(255,255,255,.07),rgba(255,255,255,.025));border:1px solid var(--line);border-radius:20px;backdrop-filter:blur(16px);box-shadow:0 20px 50px rgba(0,0,0,.35);transition:transform .35s,border-color .35s,opacity .8s}
+.card{padding:17px}.card:hover,.panel:hover{transform:translateY(-3px);border-color:rgba(0,230,118,.35)}
+.card:before,.panel:before{content:"";position:absolute;inset:0;background:radial-gradient(420px circle at var(--x,50%) var(--y,50%),rgba(0,230,118,.14),transparent 45%);opacity:0;transition:.35s;pointer-events:none}
+.card:hover:before,.panel:hover:before{opacity:1}
+small{display:block;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;font-size:11px;font-weight:800;margin-bottom:6px}
+.card b{font-family:"Space Grotesk";font-size:18px}.sub{display:block;color:var(--muted);font-size:11px;margin-top:3px}
+.panel{padding:26px;margin-bottom:18px}
+.head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:15px;margin-bottom:20px}
+h2{font-family:"Space Grotesk";font-size:18px}.head span{color:var(--muted);font-size:12px}
+.pair{display:grid;grid-template-columns:1.1fr .9fr;gap:24px}
+label{font-size:11px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}
+input{width:100%;margin:8px 0;padding:16px;border-radius:14px;border:1px solid var(--line);background:rgba(0,0,0,.55);color:white;font:700 17px "Space Grotesk";letter-spacing:1px;outline:none;transition:.25s}
+input:focus{border-color:var(--main);box-shadow:0 0 0 4px rgba(0,230,118,.13)}
+input.shake{animation:shake .35s}@keyframes shake{25%{transform:translateX(-6px)}50%{transform:translateX(6px)}75%{transform:translateX(-4px)}}
+.hint{color:var(--muted);font-size:12px;margin-bottom:13px}
+.btn{position:relative;overflow:hidden;isolation:isolate;width:100%;padding:16px;border:0;border-radius:14px;font-family:"Space Grotesk";font-weight:700;font-size:15px;cursor:pointer;transition:.25s}
+.btn:hover:not(:disabled){transform:translateY(-2px);filter:brightness(1.07)}.btn:active{transform:scale(.98)}.btn:disabled{opacity:.55}
+.btn:after{content:"";position:absolute;top:0;left:-90%;width:45%;height:100%;background:linear-gradient(100deg,transparent,rgba(255,255,255,.55),transparent);transform:skewX(-20deg);transition:.65s;z-index:-1}
+.btn:hover:after{left:140%}
+.btn.loading{animation:btnPulse .8s ease-in-out infinite alternate}
+@keyframes btnPulse{to{filter:brightness(1.25);transform:scale(.985)}}
+.main{background:linear-gradient(135deg,var(--main),var(--main2));color:#03130a}
+.ghost{background:rgba(255,255,255,.07);color:white;border:1px solid var(--line);margin-top:10px}
+.codebox{display:none;margin-top:16px;text-align:center;padding:20px;border:1px dashed rgba(0,230,118,.5);border-radius:18px;background:rgba(0,0,0,.55);animation:pop .45s cubic-bezier(.2,1.4,.4,1)}
+@keyframes pop{from{opacity:0;transform:scale(.92) translateY(10px)}}
+.code{font-family:"Space Grotesk";font-size:clamp(26px,6vw,36px);font-weight:700;letter-spacing:7px;color:var(--main);margin:8px 0 12px;user-select:all}
+.code span{display:inline-block;animation:letterPop .5s cubic-bezier(.2,1.6,.4,1) both}
+@keyframes letterPop{from{opacity:0;transform:translateY(16px) rotateX(80deg) scale(.7)}}
+.bar{height:7px;background:rgba(255,255,255,.1);border-radius:99px;overflow:hidden;margin:12px 0}
+.bar i{display:block;height:100%;width:100%;background:linear-gradient(90deg,var(--main),var(--main2));transition:width 1s linear}
+.timer{color:var(--muted);font-size:13px;font-weight:700}.status{color:var(--muted);font-size:13px;margin-top:12px;text-align:center}
+.steps{list-style:none;display:grid;gap:10px}
+.steps li{background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:14px;padding:14px;color:var(--muted);font-size:14px;transition:.3s}
+.steps li.done{color:white;border-color:rgba(0,230,118,.5);background:rgba(0,230,118,.08);animation:stepDone .45s ease}
+@keyframes stepDone{50%{transform:translateX(8px) scale(1.02)}}
+.steps strong{color:white}
+.rules{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.rule{background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:16px;padding:18px;transition:.35s}
+.rule h3{font-family:"Space Grotesk";color:var(--main);font-size:15px;margin-bottom:6px}
+.rule p{color:var(--muted);font-size:14px;line-height:1.6}
+details{background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:14px;padding:15px;margin-bottom:10px;transition:.3s}
+details[open]{border-color:rgba(0,230,118,.45);background:rgba(0,230,118,.06)}
+summary{cursor:pointer;font-weight:800;font-family:"Space Grotesk"}
+details p{color:var(--muted);font-size:14px;margin-top:8px;line-height:1.6;animation:faqIn .35s ease}
+@keyframes faqIn{from{opacity:0;transform:translateY(-6px)}}
+.scroll-reveal{opacity:0;transform:translateY(34px) scale(.98)}
+.scroll-reveal.visible{opacity:1;transform:none}
+.ripple{position:absolute;border-radius:50%;background:rgba(255,255,255,.55);transform:scale(0);animation:ripple .6s ease-out forwards;pointer-events:none}
+@keyframes ripple{to{transform:scale(4);opacity:0}}
+.particle{position:fixed;width:7px;height:7px;border-radius:50%;background:var(--main);pointer-events:none;z-index:20;animation:burst .8s ease-out forwards}
+@keyframes burst{to{transform:translate(var(--dx),var(--dy)) scale(0);opacity:0}}
+.toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,80px);background:#0b1712;border:1px solid rgba(0,230,118,.45);color:white;padding:13px 18px;border-radius:999px;font-weight:800;font-size:14px;transition:.4s;z-index:30;box-shadow:0 15px 40px rgba(0,0,0,.5)}
+.toast.show{transform:translate(-50%,0)}
+footer{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;color:var(--muted);font-size:12px;border-top:1px solid var(--line);padding-top:18px}
+@media(max-width:760px){.grid{grid-template-columns:1fr 1fr}.pair,.rules{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;opacity:1!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="reveal"><div class="brand">LANEZ <span>VIEW ONCE</span> UNLOCKED</div><div class="pill"><span class="dot"></span> System Online</div></header>
+
+<section class="hero">
+<div class="tag">WINTER BUILD • @LANEZ</div>
+<h1>Lanez <span>View Once</span><br>Unlocked Systems</h1>
+<p>Pair once. View Once photos and videos unlock automatically to your private DM. Only command is <code>.ping</code></p>
+</section>
+
+<div class="grid reveal d2">
+<div class="card"><small>Bot Status</small><b class="green" id="botStatus">Online</b><span class="sub" id="botMode">Socket Ready</span></div>
+<div class="card"><small>Uptime</small><b class="green" id="statUptime">0m</b><span class="sub">Session Runtime</span></div>
+<div class="card"><small>Time</small><b id="liveTime">--:--:--</b><span class="sub" id="liveDate">Loading...</span></div>
+<div class="card"><small>Pairing</small><b class="green">60s Code</b><span class="sub">Auto-copy enabled</span></div>
+</div>
+
+<section class="panel reveal d3">
+<div class="head"><h2>Pair WhatsApp</h2><span>Fast pairing, no PC needed</span></div>
+<div class="pair">
+<div>
+<label>WhatsApp Number</label>
+<input id="phone" placeholder="233500000000" inputmode="numeric" autocomplete="tel">
+<div class="hint">Example Ghana: <b>233</b> + number without first 0</div>
+<button class="btn main" id="pairBtn" onclick="requestPair()">Generate Pairing Code</button>
+<div class="codebox" id="codeBox">
+<label>Your Pairing Code</label>
+<div class="code" id="codeValue">--------</div>
+<div class="timer" id="timer">Expires in 60s</div>
+<div class="bar"><i id="barFill"></i></div>
+<button class="btn main" id="copyBtn" onclick="copyCode()">Copy Code</button>
+<button class="btn ghost" onclick="requestPair()">Get New Code</button>
+</div>
+<p class="status" id="statusText">Ready to pair.</p>
+</div>
+<ol class="steps">
+<li id="s1"><strong>1.</strong> Type number with country code.</li>
+<li id="s2"><strong>2.</strong> Tap Generate. Code auto-copies.</li>
+<li id="s3"><strong>3.</strong> WhatsApp → Linked Devices → Link with phone number.</li>
+<li id="s4"><strong>4.</strong> Paste code before timer ends.</li>
+</ol>
+</div>
+</section>
+
+<section class="panel reveal d4">
+<div class="head"><h2>How It Works</h2><span>Simple core</span></div>
+<div class="rules">
+<div class="rule"><h3>Auto Unlock</h3><p>View Once media is sent to your private DM automatically. No command needed.</p></div>
+<div class="rule"><h3>Test: .ping</h3><p>After pairing, send <code>.ping</code> to confirm the bot is alive and fast.</p></div>
+</div>
+</section>
+
+<section class="panel reveal d4">
+<div class="head"><h2>Quick Help</h2><span>Common problems</span></div>
+<details><summary>Code expired?</summary><p>Tap Get New Code and paste it faster. Codes only last about 60 seconds.</p></details>
+<details><summary>Code not working?</summary><p>Check the number. Use country code, no +, no spaces, no first 0. Example: 233500000000</p></details>
+<details><summary>Bot stopped?</summary><p>Do not unlink the device in WhatsApp. If you unlinked it, pair again here.</p></details>
+</section>
+
+<footer><div>LANEZ VIEW ONCE UNLOCKED SYSTEMS</div><div id="footerClock"></div></footer>
+</div>
+<div class="toast" id="toast">Copied</div>
+
+<script>
+const $=id=>document.getElementById(id);
+let rawCode='',handled=false,timerInt=null;
+function toast(msg){$('toast').textContent=msg;$('toast').classList.add('show');setTimeout(()=>$('toast').classList.remove('show'),2200)}
+function clock(){const n=new Date();$('liveTime').textContent=n.toLocaleTimeString();$('liveDate').textContent=n.toLocaleDateString([], {weekday:'short',month:'short',day:'numeric'});$('footerClock').textContent=n.toLocaleString()}
+clock();setInterval(clock,1000);
+$('phone').value=localStorage.getItem('lanez_number')||'';
+if($('phone').value)$('s1').classList.add('done');
+$('phone').addEventListener('input',()=>$('s1').classList.toggle('done',$('phone').value.replace(/\D/g,'').length>=8));
+$('phone').addEventListener('keydown',e=>{if(e.key==='Enter')requestPair()});
+document.querySelectorAll('.card,.panel').forEach(el=>{
+ el.addEventListener('pointermove',e=>{
+  const r=el.getBoundingClientRect();
+  el.style.setProperty('--x',((e.clientX-r.left)/r.width*100)+'%');
+  el.style.setProperty('--y',((e.clientY-r.top)/r.height*100)+'%');
+ });
+});
+document.querySelectorAll('.rule').forEach(el=>el.classList.add('scroll-reveal'));
+const io2=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting)e.target.classList.add('visible')}),{threshold:.1});
+document.querySelectorAll('.scroll-reveal').forEach(el=>io2.observe(el));
+document.querySelectorAll('.btn').forEach(btn=>{
+ btn.addEventListener('click',e=>{
+  const r=btn.getBoundingClientRect(),s=document.createElement('span');
+  s.className='ripple';
+  s.style.width=s.style.height=Math.max(r.width,r.height)+'px';
+  s.style.left=(e.clientX-r.left-r.width/2)+'px';
+  s.style.top=(e.clientY-r.top-r.height/2)+'px';
+  btn.appendChild(s);setTimeout(()=>s.remove(),650);
+ });
+});
+const socket=typeof io!=='undefined'?io():null;
+if(socket){
+ socket.on('connect',()=>{$('botStatus').textContent='Online';$('botMode').textContent='Realtime Connected'});
+ socket.on('disconnect',()=>{$('botStatus').textContent='Reconnecting'});
+ socket.on('pairing-code',d=>{if(d?.code&&!handled){handled=true;showCode(d.code)}});
+}
+function cleanNumber(){
+ let n=$('phone').value.replace(/\D/g,'');
+ if(n.startsWith('2330'))n='233'+n.slice(4);
+ if(n.startsWith('0')&&n.length===10)n='233'+n.slice(1);
+ $('phone').value=n;return n;
+}
+async function requestPair(){
+ const num=cleanNumber();
+ if(num.length<8){
+  $('phone').classList.remove('shake');void $('phone').offsetWidth;$('phone').classList.add('shake');
+  toast('Enter valid number');$('statusText').textContent='Enter country code + number.';return;
+ }
+ localStorage.setItem('lanez_number',num);
+ handled=false;$('s1').classList.add('done');
+ $('pairBtn').disabled=true;$('pairBtn').classList.add('loading');$('pairBtn').textContent='Generating...';
+ $('statusText').textContent='Requesting code...';$('codeBox').style.display='none';
+ try{
+  const res=await fetch('/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({number:num})}).then(r=>r.json());
+  if(res.code&&!handled){handled=true;showCode(res.code)}
+  else if(!res.code){$('statusText').textContent=res.error||'Could not generate code.';toast('Failed, try again');resetBtn()}
+ }catch{$('statusText').textContent='Request failed. Try again.';resetBtn()}
+}
+function resetBtn(){$('pairBtn').disabled=false;$('pairBtn').classList.remove('loading');$('pairBtn').textContent='Generate Pairing Code'}
+function burst(){
+ const r=$('codeBox').getBoundingClientRect();
+ for(let i=0;i<22;i++){
+  const p=document.createElement('span');p.className='particle';
+  p.style.left=(r.left+r.width/2)+'px';p.style.top=(r.top+55)+'px';
+  p.style.setProperty('--dx',(Math.random()*260-130)+'px');
+  p.style.setProperty('--dy',(Math.random()*180-110)+'px');
+  document.body.appendChild(p);setTimeout(()=>p.remove(),850);
+ }
+}
+function showCode(code){
+ rawCode=code;
+ $('codeValue').innerHTML=[...code].map((c,i)=>`<span style="animation-delay:${i*70}ms">${c}</span>`).join('');
+ $('codeBox').style.display='block';burst();
+ $('s2').classList.add('done');$('s3').classList.add('done');
+ resetBtn();$('pairBtn').textContent='Generate New Code';
+ navigator.clipboard.writeText(code).then(()=>{toast('Code copied ✅');$('copyBtn').textContent='Auto-Copied ✅'}).catch(()=>toast('Tap Copy Code'));
+ $('statusText').textContent='Now paste it in WhatsApp Linked Devices.';
+ let left=60;clearInterval(timerInt);
+ const tick=()=>{
+  $('timer').textContent=left>0?`Expires in ${left}s`:'Code expired. Get a new one.';
+  $('barFill').style.width=(left/60*100)+'%';
+  if(left<=0){clearInterval(timerInt);toast('Code expired')}
+  left--;
+ };
+ tick();timerInt=setInterval(tick,1000);
+}
+function copyCode(){navigator.clipboard.writeText(rawCode).then(()=>{toast('Code copied ✅');$('s4').classList.add('done')})}
+async function stats(){const s=await fetch('/api/stats').then(r=>r.json()).catch(()=>null);if(s)$('statUptime').textContent=s.uptime}
+stats();setInterval(stats,15000);
+</script>
+</body>
+</html>
