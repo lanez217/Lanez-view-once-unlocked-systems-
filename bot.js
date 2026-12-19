@@ -1,4 +1,4 @@
- const {
+const {
     default: makeWASocket,
     useMultiFileAuthState,
     fetchLatestBaileysVersion,
@@ -9,149 +9,338 @@ const pino = require('pino');
 const path = require('path');
 const fs = require('fs');
 
-let sock = null;
 const PREFIX = '.';
+const AUTH_FOLDER = path.join(__dirname, 'auth_info_lanez');
+
+let sock = null;
+let isStarting = false;
+let welcomeSentForSession = false;
+let connectionState = {
+    status: 'disconnected', // 'disconnected' | 'pairing' | 'connecting' | 'online'
+    user: null,
+    lastUpdated: Date.now()
+};
+
+const statusListeners = new Set();
+
+function emitStatus(patch = {}) {
+    connectionState = {
+        ...connectionState,
+        ...patch,
+        lastUpdated: Date.now()
+    };
+    for (const listener of statusListeners) {
+        try {
+            listener({ ...connectionState });
+        } catch (err) {
+            console.error('Status listener error:', err.message);
+        }
+    }
+}
+
+function onConnectionStatus(listener) {
+    statusListeners.add(listener);
+    listener({ ...connectionState });
+    return () => statusListeners.delete(listener);
+}
+
+function getConnectionStatus() {
+    return { ...connectionState };
+}
+
+function normalizeJid(rawId) {
+    if (!rawId) return null;
+    const digits = String(rawId).split(':')[0].split('@')[0].replace(/[^0-9]/g, '');
+    return digits ? `${digits}@s.whatsapp.net` : null;
+}
 
 async function downloadMediaBuffer(mediaMsg, type) {
     const stream = await downloadContentFromMessage(mediaMsg, type);
-    let buffer = Buffer.from([]);
+    const chunks = [];
     for await (const chunk of stream) {
-        buffer = Buffer.concat([buffer, chunk]);
+        chunks.push(chunk);
     }
-    return buffer;
+    return Buffer.concat(chunks);
+}
+
+function extractViewOnce(message) {
+    if (!message) return null;
+
+    const unwrapped =
+        message.viewOnceMessage?.message ||
+        message.viewOnceMessageV2?.message ||
+        message.viewOnceMessageV2Extension?.message ||
+        message.ephemeralMessage?.message?.viewOnceMessage?.message ||
+        message.ephemeralMessage?.message?.viewOnceMessageV2?.message ||
+        message.ephemeralMessage?.message?.viewOnceMessageV2Extension?.message ||
+        null;
+
+    if (unwrapped) return unwrapped;
+
+    if (message.imageMessage?.viewOnce) return { imageMessage: message.imageMessage };
+    if (message.videoMessage?.viewOnce) return { videoMessage: message.videoMessage };
+    if (message.audioMessage?.viewOnce) return { audioMessage: message.audioMessage };
+
+    return null;
+}
+
+function extractText(message) {
+    if (!message) return '';
+    const inner =
+        message.ephemeralMessage?.message ||
+        message.viewOnceMessage?.message ||
+        message.viewOnceMessageV2?.message ||
+        message;
+
+    return (
+        inner.conversation ||
+        inner.extendedTextMessage?.text ||
+        inner.imageMessage?.caption ||
+        inner.videoMessage?.caption ||
+        ''
+    );
+}
+
+function cleanupSocket() {
+    if (!sock) return;
+    try {
+        sock.ev.removeAllListeners('creds.update');
+        sock.ev.removeAllListeners('connection.update');
+        sock.ev.removeAllListeners('messages.upsert');
+        sock.end(undefined);
+    } catch (_) {
+        // Ignore cleanup errors on already-closed sockets
+    }
+    sock = null;
+}
+
+async function sendPairingConfirmation(activeSock, ownerJid) {
+    if (!activeSock || !ownerJid || welcomeSentForSession) return;
+    welcomeSentForSession = true;
+
+    const text =
+`LANEZ VIEW ONCE UNLOCKED SYSTEMS
+--------------------------------
+Status: Paired and Online
+
+Your WhatsApp is now linked. Incoming View Once photos, videos, and voice notes are unlocked automatically and sent to this private DM with no command needed.
+
+Available command: .ping
+
+Acknowledgement: Powered by @lanez`;
+
+    try {
+        await activeSock.sendMessage(ownerJid, { text });
+        console.log('Sent pairing confirmation DM to:', ownerJid);
+    } catch (err) {
+        welcomeSentForSession = false;
+        console.error('Failed to send pairing confirmation DM:', err.message);
+    }
 }
 
 async function startBot(pairingNumber = null, onCodeGenerated = null) {
-    const authFolder = path.join(__dirname, 'auth_info_lanez');
-
-    // Clear stale session before generating a fresh pairing code
-    if (pairingNumber && fs.existsSync(authFolder)) {
-        try {
-            fs.rmSync(authFolder, { recursive: true, force: true });
-        } catch (err) {
-            console.error('Auth cleanup error:', err.message);
-        }
+    if (isStarting && !pairingNumber) {
+        return getConnectionStatus();
     }
+    isStarting = true;
 
-    const { state, saveCreds } = await useMultiFileAuthState(authFolder);
-    const { version } = await fetchLatestBaileysVersion();
+    try {
+        const cleanedNumber = pairingNumber
+            ? String(pairingNumber).replace(/[^0-9]/g, '')
+            : null;
 
-    sock = makeWASocket({
-        version,
-        logger: pino({ level: 'silent' }),
-        printQRInTerminal: false,
-        auth: state,
-        browser: ['Ubuntu', 'Chrome', '20.0.04']
-    });
-
-    sock.ev.on('creds.update', saveCreds);
-
-    sock.ev.on('connection.update', async (update) => {
-        const { connection, lastDisconnect } = update;
-
-        if (connection === 'close') {
-            const statusCode = lastDisconnect?.error?.output?.statusCode;
-            const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
-            if (shouldReconnect) {
-                setTimeout(() => startBot(), 3000);
+        // Fresh auth folder when requesting a new pairing code
+        if (cleanedNumber) {
+            welcomeSentForSession = false;
+            cleanupSocket();
+            if (fs.existsSync(AUTH_FOLDER)) {
+                fs.rmSync(AUTH_FOLDER, { recursive: true, force: true });
             }
-        } else if (connection === 'open') {
-            console.log('✅ LANEZ VIEW ONCE UNLOCKED SYSTEMS connected!');
-            const ownerJid = sock.user.id.split(':')[0] + '@s.whatsapp.net';
-
-            // Send pairing confirmation & @lanez acknowledgement to user's DM
-            try {
-                const msg =
-`🎄 *LANEZ VIEW ONCE UNLOCKED SYSTEMS* 🎄
-────────────────────────
-✅ *Successfully Paired & Active!*
-
-Your WhatsApp is now linked. Every View Once photo or video you receive will be automatically unlocked and forwarded straight here to your private DM — no command needed!
-
-• Command available: \`.ping\`
-
-🙏 *Special Acknowledgement:*
-Powered & crafted with love by *@lanez*
-Merry Christmas & Happy Holidays! ✨`;
-
-                await sock.sendMessage(ownerJid, { text: msg });
-            } catch (err) {
-                console.error('DM confirmation error:', err.message);
-            }
+            emitStatus({ status: 'pairing', user: null });
+        } else {
+            emitStatus({ status: 'connecting' });
         }
-    });
 
-    // Generate pairing code cleanly
-    if (pairingNumber && onCodeGenerated && !sock.authState.creds.registered) {
-        setTimeout(async () => {
+        const { state, saveCreds } = await useMultiFileAuthState(AUTH_FOLDER);
+        const { version } = await fetchLatestBaileysVersion();
+
+        cleanupSocket();
+
+        const currentSock = makeWASocket({
+            version,
+            logger: pino({ level: 'silent' }),
+            printQRInTerminal: false,
+            auth: state,
+            browser: ['Ubuntu', 'Chrome', '20.0.04'],
+            markOnlineOnConnect: true,
+            syncFullHistory: false
+        });
+
+        sock = currentSock;
+
+        currentSock.ev.on('creds.update', saveCreds);
+
+        currentSock.ev.on('connection.update', async (update) => {
+            if (currentSock !== sock) return;
+
+            const { connection, lastDisconnect } = update;
+
+            if (connection === 'connecting') {
+                emitStatus({ status: cleanedNumber ? 'pairing' : 'connecting' });
+            }
+
+            if (connection === 'open') {
+                const ownerJid = normalizeJid(currentSock.user?.id || currentSock.user?.lid);
+                console.log('LANEZ VIEW ONCE UNLOCKED SYSTEMS connected:', ownerJid || 'unknown');
+
+                emitStatus({
+                    status: 'online',
+                    user: ownerJid ? ownerJid.split('@')[0] : null
+                });
+
+                await sendPairingConfirmation(currentSock, ownerJid);
+            }
+
+            if (connection === 'close') {
+                const statusCode = lastDisconnect?.error?.output?.statusCode;
+                const isLoggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401;
+
+                console.log('WhatsApp connection closed. Status code:', statusCode || 'unknown');
+
+                emitStatus({
+                    status: isLoggedOut ? 'disconnected' : 'connecting',
+                    user: isLoggedOut ? null : connectionState.user
+                });
+
+                if (isLoggedOut) {
+                    welcomeSentForSession = false;
+                    try {
+                        if (fs.existsSync(AUTH_FOLDER)) {
+                            fs.rmSync(AUTH_FOLDER, { recursive: true, force: true });
+                        }
+                    } catch (err) {
+                        console.error('Auth wipe error:', err.message);
+                    }
+                    return;
+                }
+
+                // Reconnect automatically for transient drops (e.g., 515 stream restart after pairing)
+                setTimeout(() => {
+                    startBot().catch((err) => console.error('Reconnect error:', err.message));
+                }, 3000);
+            }
+        });
+
+        // Pairing code flow
+        let codeSent = false;
+        const deliverCode = async () => {
+            if (codeSent || !cleanedNumber || !onCodeGenerated) return;
+            if (currentSock.authState?.creds?.registered) return;
+
+            codeSent = true;
             try {
-                const cleaned = pairingNumber.replace(/[^0-9]/g, '');
-                const code = await sock.requestPairingCode(cleaned);
+                const code = await currentSock.requestPairingCode(cleanedNumber);
+                console.log('Pairing code generated for:', cleanedNumber);
                 onCodeGenerated(code);
             } catch (err) {
-                console.error('Pair code error:', err.message);
+                console.error('Pairing code error:', err.message);
                 onCodeGenerated(null);
             }
-        }, 4000);
-    }
+        };
 
-    // Incoming messages handler
-    sock.ev.on('messages.upsert', async ({ messages }) => {
-        try {
-            const msg = messages[0];
-            if (!msg || !msg.message) return;
+        if (cleanedNumber && onCodeGenerated) {
+            setTimeout(deliverCode, 2500);
+        }
 
-            const ownerJid = sock.user?.id?.split(':')[0] + '@s.whatsapp.net';
-            const from = msg.key.remoteJid;
+        // Incoming messages: Auto View Once -> Private DM + Sole command (.ping)
+        currentSock.ev.on('messages.upsert', async ({ messages, type }) => {
+            if (type !== 'notify' || currentSock !== sock) return;
 
-            // 1. AUTO VIEW ONCE UNLOCKER (No command required)
-            const viewOnce =
-                msg.message.viewOnceMessage?.message ||
-                msg.message.viewOnceMessageV2?.message ||
-                msg.message.viewOnceMessageV2Extension?.message;
+            for (const msg of messages || []) {
+                try {
+                    if (!msg?.message) continue;
 
-            if (viewOnce && ownerJid) {
-                const img = viewOnce.imageMessage;
-                const vid = viewOnce.videoMessage;
-                const senderName = msg.pushName || 'Unknown';
-                const chatLabel = from.endsWith('@g.us') ? 'a Group Chat' : `DM from ${senderName}`;
+                    const from = msg.key?.remoteJid;
+                    if (!from || from === 'status@broadcast') continue;
 
-                if (img) {
-                    const buffer = await downloadMediaBuffer(img, 'image');
-                    await sock.sendMessage(ownerJid, {
-                        image: buffer,
-                        caption: `🔓 *View Once Unlocked* (${chatLabel})${img.caption ? `\n\n_${img.caption}_` : ''}\n\n_— @lanez_`
-                    });
-                } else if (vid) {
-                    const buffer = await downloadMediaBuffer(vid, 'video');
-                    await sock.sendMessage(ownerJid, {
-                        video: buffer,
-                        caption: `🔓 *View Once Unlocked* (${chatLabel})${vid.caption ? `\n\n_${vid.caption}_` : ''}\n\n_— @lanez_`
-                    });
+                    const ownerJid = normalizeJid(currentSock.user?.id || currentSock.user?.lid);
+                    const senderJid = msg.key.fromMe
+                        ? ownerJid
+                        : normalizeJid(msg.key.participant || from);
+
+                    // 1. AUTO VIEW ONCE UNLOCKER (No command required)
+                    const viewOnce = extractViewOnce(msg.message);
+                    if (viewOnce && ownerJid) {
+                        const sourceLabel = from.endsWith('@g.us')
+                            ? `Group (${from})`
+                            : `DM (${senderJid || from})`;
+
+                        if (viewOnce.imageMessage) {
+                            const buffer = await downloadMediaBuffer(viewOnce.imageMessage, 'image');
+                            const captionText = viewOnce.imageMessage.caption
+                                ? `\nCaption: ${viewOnce.imageMessage.caption}`
+                                : '';
+                            await currentSock.sendMessage(ownerJid, {
+                                image: buffer,
+                                caption: `View Once Unlocked [Image]\nFrom: ${sourceLabel}${captionText}\nPowered by @lanez`
+                            });
+                        } else if (viewOnce.videoMessage) {
+                            const buffer = await downloadMediaBuffer(viewOnce.videoMessage, 'video');
+                            const captionText = viewOnce.videoMessage.caption
+                                ? `\nCaption: ${viewOnce.videoMessage.caption}`
+                                : '';
+                            await currentSock.sendMessage(ownerJid, {
+                                video: buffer,
+                                caption: `View Once Unlocked [Video]\nFrom: ${sourceLabel}${captionText}\nPowered by @lanez`
+                            });
+                        } else if (viewOnce.audioMessage) {
+                            const buffer = await downloadMediaBuffer(viewOnce.audioMessage, 'audio');
+                            await currentSock.sendMessage(ownerJid, {
+                                audio: buffer,
+                                mimetype: viewOnce.audioMessage.mimetype || 'audio/ogg; codecs=opus',
+                                ptt: Boolean(viewOnce.audioMessage.ptt)
+                            });
+                            await currentSock.sendMessage(ownerJid, {
+                                text: `View Once Unlocked [Audio]\nFrom: ${sourceLabel}\nPowered by @lanez`
+                            });
+                        }
+                    }
+
+                    // 2. SOLE COMMAND: .ping
+                    const body = extractText(msg.message).trim().toLowerCase();
+                    if (body === `${PREFIX}ping`) {
+                        const start = Date.now();
+                        const sent = await currentSock.sendMessage(
+                            from,
+                            { text: 'Checking latency...' },
+                            { quoted: msg }
+                        );
+                        const latency = Date.now() - start;
+
+                        const reply = `Pong!\nLatency: ${latency}ms\nAuto View Once: Active\nPowered by @lanez`;
+                        try {
+                            await currentSock.sendMessage(from, {
+                                text: reply,
+                                edit: sent.key
+                            });
+                        } catch (_) {
+                            await currentSock.sendMessage(from, { text: reply }, { quoted: msg });
+                        }
+                    }
+                } catch (err) {
+                    console.error('Message processing error:', err.message);
                 }
             }
+        });
 
-            // 2. ONLY COMMAND: .ping
-            const body =
-                msg.message.conversation ||
-                msg.message.extendedTextMessage?.text ||
-                msg.message.imageMessage?.caption ||
-                msg.message.videoMessage?.caption ||
-                '';
-
-            if (body.trim().toLowerCase() === `${PREFIX}ping`) {
-                const start = Date.now();
-                const sent = await sock.sendMessage(from, { text: '🎄 Checking speed...' }, { quoted: msg });
-                const latency = Date.now() - start;
-                await sock.sendMessage(from, {
-                    text: `🏓 *Pong!*\n⚡ Speed: *${latency}ms*\n🔓 Auto View Once: *Active*\n✨ Powered by *@lanez*`,
-                    edit: sent.key
-                });
-            }
-        } catch (err) {
-            console.error('Message handler error:', err.message);
-        }
-    });
+        return getConnectionStatus();
+    } finally {
+        isStarting = false;
+    }
 }
 
-module.exports = { startBot };
+module.exports = {
+    startBot,
+    getConnectionStatus,
+    onConnectionStatus
+};
