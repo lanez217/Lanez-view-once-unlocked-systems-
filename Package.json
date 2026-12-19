@@ -1,0 +1,18 @@
+{
+  "name": "lanez-view-once-unlocked-systems",
+  "version": "1.0.0",
+  "description": "Christmas Edition - Auto View Once Unlocker & Pairing Portal by @lanez",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.8",
+    "express": "^4.19.2",
+    "pino": "^9.3.2",
+    "socket.io": "^4.7.5"
+  }
+}
