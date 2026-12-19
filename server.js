@@ -3,106 +3,195 @@ const http = require('http');
 const { Server } = require('socket.io');
 const path = require('path');
 const fs = require('fs');
-const { startBot } = require('./bot');
+
+const {
+    startBot,
+    getConnectionStatus,
+    onConnectionStatus
+} = require('./bot');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+const io = new Server(server, {
+    cors: { origin: '*' }
+});
 
 const PORT = process.env.PORT || 3000;
+const START_TIME = Date.now();
+const RATINGS_FILE = path.join(__dirname, 'ratings.json');
+const STATS_FILE = path.join(__dirname, 'stats.json');
 
 app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.static(path.join(__dirname, 'public')));
 
-const publicPath = fs.existsSync(path.join(__dirname, 'public'))
-    ? path.join(__dirname, 'public')
-    : path.join(process.cwd(), 'public');
-
-app.use(express.static(publicPath));
-
-// Stats & ratings (in-memory for simplicity; swap for JSON/DB if you want persistence)
-const startTime = Date.now();
-let totalVisits = 128;
-let ratings = [
-    { name: 'Kwame', stars: 5, comment: 'Saved me so many times! Smooth Christmas theme too.', date: 'Dec 2026' },
-    { name: 'Ama', stars: 5, comment: 'Paired in 10 seconds and view once goes straight to my DM.', date: 'Dec 2026' },
-    { name: 'Kojo', stars: 4, comment: 'Super clean and fast. Shoutout @lanez!', date: 'Dec 2026' }
-];
-
-app.get('/api/stats', (req, res) => {
-    totalVisits++;
-    const uptimeMin = Math.floor((Date.now() - startTime) / 60000);
-    const avg = ratings.length
-        ? (ratings.reduce((sum, r) => sum + r.stars, 0) / ratings.length).toFixed(1)
-        : '5.0';
-
-    res.json({
-        visits: totalVisits,
-        uptime: uptimeMin >= 60 ? `${(uptimeMin / 60).toFixed(1)}h` : `${uptimeMin}m`,
-        avgRating: avg,
-        totalRatings: ratings.length
-    });
-});
-
-app.get('/api/ratings', (req, res) => {
-    const avg = ratings.length
-        ? (ratings.reduce((sum, r) => sum + r.stars, 0) / ratings.length).toFixed(1)
-        : '5.0';
-    res.json({ average: avg, count: ratings.length, ratings: ratings.slice(0, 12) });
-});
-
-app.post('/api/ratings', (req, res) => {
-    const { name, stars, comment } = req.body;
-    const score = Math.min(5, Math.max(1, parseInt(stars, 10) || 5));
-
-    const entry = {
-        name: (name || 'Anonymous').toString().trim().slice(0, 24),
-        stars: score,
-        comment: (comment || 'Great bot!').toString().trim().slice(0, 200),
-        date: new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' })
-    };
-
-    ratings.unshift(entry);
-    if (ratings.length > 50) ratings.pop();
-
-    const avg = (ratings.reduce((sum, r) => sum + r.stars, 0) / ratings.length).toFixed(1);
-    res.json({ success: true, average: avg, count: ratings.length, ratings: ratings.slice(0, 12) });
-});
-
-app.post('/pair', async (req, res) => {
-    let { number } = req.body;
-    if (!number) return res.status(400).json({ error: 'Phone number is required.' });
-    number = number.replace(/[^0-9]/g, '');
-
+// --- Stats persistence ---
+function loadStats() {
     try {
-        await startBot(number, (code) => {
-            if (code) res.json({ code });
-            else res.status(500).json({ error: 'Failed to generate pairing code.' });
-        });
+        if (fs.existsSync(STATS_FILE)) {
+            const parsed = JSON.parse(fs.readFileSync(STATS_FILE, 'utf8'));
+            return { visits: Number(parsed.visits) || 0 };
+        }
+    } catch (_) {}
+    return { visits: 0 };
+}
+
+function saveStats(stats) {
+    try {
+        fs.writeFileSync(STATS_FILE, JSON.stringify(stats, null, 2), 'utf8');
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        console.error('Failed to save stats.json:', err.message);
     }
+}
+
+let stats = loadStats();
+
+function formatUptime(ms) {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const days = Math.floor(totalSec / 86400);
+    const hours = Math.floor((totalSec % 86400) / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+
+    if (days > 0) return `${days}d ${hours}h`;
+    if (hours > 0) return `${hours}h ${mins}m`;
+    return `${mins}m`;
+}
+
+// --- Ratings persistence ---
+function loadRatings() {
+    try {
+        if (fs.existsSync(RATINGS_FILE)) {
+            const parsed = JSON.parse(fs.readFileSync(RATINGS_FILE, 'utf8'));
+            if (Array.isArray(parsed)) return parsed;
+        }
+    } catch (_) {}
+    return [];
+}
+
+function saveRatings(ratings) {
+    try {
+        fs.writeFileSync(RATINGS_FILE, JSON.stringify(ratings, null, 2), 'utf8');
+    } catch (err) {
+        console.error('Failed to save ratings.json:', err.message);
+    }
+}
+
+function buildRatingsPayload() {
+    const ratings = loadRatings();
+    const count = ratings.length;
+    const avg = count
+        ? (ratings.reduce((sum, r) => sum + (Number(r.stars) || 0), 0) / count).toFixed(1)
+        : '0.0';
+    return { average: avg, count, ratings };
+}
+
+// --- Broadcast bot status over Socket.io ---
+const unsubscribeStatus = onConnectionStatus((status) => {
+    io.emit('bot-status', status);
 });
 
 io.on('connection', (socket) => {
-    socket.on('request-code', async (phone) => {
-        const cleaned = (phone || '').replace(/[^0-9]/g, '');
-        if (!cleaned) return socket.emit('pairing-code', { code: null });
+    socket.emit('bot-status', getConnectionStatus());
+});
 
-        try {
-            await startBot(cleaned, (code) => {
-                socket.emit('pairing-code', { code });
-            });
-        } catch (err) {
-            socket.emit('pairing-code', { code: null });
-        }
+// --- Routes ---
+app.get('/api/stats', (req, res) => {
+    stats.visits += 1;
+    saveStats(stats);
+
+    res.json({
+        uptime: formatUptime(Date.now() - START_TIME),
+        visits: stats.visits,
+        deployment: 'successful',
+        bot: getConnectionStatus()
     });
 });
 
-app.get('*', (req, res) => {
-    res.sendFile(path.join(publicPath, 'index.html'));
+app.get('/api/bot-status', (req, res) => {
+    res.json(getConnectionStatus());
 });
 
+app.get('/api/ratings', (req, res) => {
+    res.json(buildRatingsPayload());
+});
+
+app.post('/api/ratings', (req, res) => {
+    const name = String(req.body?.name || 'Anonymous').trim().slice(0, 40) || 'Anonymous';
+    const comment = String(req.body?.comment || '').trim().slice(0, 280);
+    const stars = Math.min(5, Math.max(1, Number(req.body?.stars) || 5));
+
+    if (!comment) {
+        return res.status(400).json({ success: false, error: 'Comment is required.' });
+    }
+
+    const ratings = loadRatings();
+    ratings.unshift({
+        name,
+        stars,
+        comment,
+        date: new Date().toLocaleDateString()
+    });
+    saveRatings(ratings.slice(0, 50));
+
+    return res.json({ success: true, ...buildRatingsPayload() });
+});
+
+app.post('/pair', async (req, res) => {
+    const cleaned = String(req.body?.number || '').replace(/[^0-9]/g, '');
+    if (!cleaned || cleaned.length < 8) {
+        return res.status(400).json({ error: 'Enter a valid phone number with country code.' });
+    }
+
+    let responded = false;
+    const timeout = setTimeout(() => {
+        if (!responded) {
+            responded = true;
+            res.status(504).json({ error: 'Pairing code timed out. Try again.' });
+        }
+    }, 15000);
+
+    try {
+        await startBot(cleaned, (code) => {
+            clearTimeout(timeout);
+            if (code) {
+                io.emit('pairing-code', { code });
+            }
+            if (!responded) {
+                responded = true;
+                if (code) {
+                    res.json({ code });
+                } else {
+                    res.status(500).json({ error: 'Failed to generate pairing code.' });
+                }
+            }
+        });
+    } catch (err) {
+        clearTimeout(timeout);
+        console.error('/pair error:', err.message);
+        if (!responded) {
+            responded = true;
+            res.status(500).json({ error: 'Pairing request failed.' });
+        }
+    }
+});
+
+// Fallback to dashboard
+app.get('*', (req, res) => {
+    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+// Graceful shutdown
+function shutdown(signal) {
+    console.log(`Received ${signal}, shutting down cleanly...`);
+    unsubscribeStatus();
+    server.close(() => process.exit(0));
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
 server.listen(PORT, () => {
-    console.log(`🎄 LANEZ VIEW ONCE UNLOCKED SYSTEMS running on port ${PORT}`);
+    console.log(`LANEZ VIEW ONCE UNLOCKED SYSTEMS listening on port ${PORT}`);
+    // Auto-resume existing session on boot without wiping auth_info_lanez
+    startBot().catch((err) => {
+        console.error('Initial bot startup error:', err.message);
+    });
 });
