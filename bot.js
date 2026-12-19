@@ -15,6 +15,7 @@ const CONFIG_FILE = path.join(__dirname, 'bot_config.json');
 
 let sock = null;
 let isStarting = false;
+let reconnectTimer = null;
 let welcomeSentForSession = false;
 let connectionState = {
     status: 'disconnected', // 'disconnected' | 'pairing' | 'connecting' | 'online'
@@ -72,8 +73,28 @@ function getConnectionStatus() {
 
 function normalizeJid(rawId) {
     if (!rawId) return null;
-    const digits = String(rawId).split(':')[0].split('@')[0].replace(/[^0-9]/g, '');
+    const str = String(rawId);
+    if (str.endsWith('@lid')) return str.split(':')[0] + '@lid';
+    const digits = str.split(':')[0].split('@')[0].replace(/[^0-9]/g, '');
     return digits ? `${digits}@s.whatsapp.net` : null;
+}
+
+function getOwnerTargets(activeSock) {
+    const candidates = [
+        activeSock?.user?.id,
+        activeSock?.user?.lid,
+        activeSock?.authState?.creds?.me?.id,
+        activeSock?.authState?.creds?.me?.lid
+    ].filter(Boolean);
+
+    const targets = [];
+    for (const raw of candidates) {
+        const clean = String(raw).split(':')[0];
+        if (clean && !targets.includes(clean)) targets.push(clean);
+        const norm = normalizeJid(raw);
+        if (norm && !targets.includes(norm)) targets.push(norm);
+    }
+    return targets;
 }
 
 async function downloadMediaBuffer(mediaMsg, type) {
@@ -87,7 +108,7 @@ async function downloadMediaBuffer(mediaMsg, type) {
 
 function unwrapMessage(message) {
     if (!message) return null;
-    const unwrapped =
+    return (
         message.ephemeralMessage?.message ||
         message.viewOnceMessage?.message ||
         message.viewOnceMessageV2?.message ||
@@ -95,9 +116,8 @@ function unwrapMessage(message) {
         message.documentWithCaptionMessage?.message ||
         message.editedMessage?.message ||
         message.deviceSentMessage?.message ||
-        message;
-
-    return unwrapped;
+        message
+    );
 }
 
 function extractMediaPayload(message, requireViewOnce = false) {
@@ -178,13 +198,26 @@ function extractQuotedMessage(message) {
     return ctx?.quotedMessage ? unwrapMessage(ctx.quotedMessage) : null;
 }
 
-async function forwardMediaToTarget(activeSock, targetJid, mediaBundle, sourceLabel, modeLabel) {
+async function sendToOwner(activeSock, payload) {
+    const targets = getOwnerTargets(activeSock);
+    for (const target of targets) {
+        try {
+            await activeSock.sendMessage(target, payload);
+            return target;
+        } catch (err) {
+            console.warn(`Owner send failed for ${target}:`, err.message);
+        }
+    }
+    throw new Error('Could not deliver to any owner JID/LID target');
+}
+
+async function forwardMediaToOwner(activeSock, mediaBundle, sourceLabel, modeLabel) {
     const { payload } = mediaBundle;
 
     if (payload.imageMessage) {
         const buffer = await downloadMediaBuffer(payload.imageMessage, 'image');
         const captionExtra = payload.imageMessage.caption ? `\nCaption: ${payload.imageMessage.caption}` : '';
-        await activeSock.sendMessage(targetJid, {
+        await sendToOwner(activeSock, {
             image: buffer,
             caption: `${modeLabel} [Image]\nFrom: ${sourceLabel}${captionExtra}\nPowered by @lanez`
         });
@@ -194,7 +227,7 @@ async function forwardMediaToTarget(activeSock, targetJid, mediaBundle, sourceLa
     if (payload.videoMessage) {
         const buffer = await downloadMediaBuffer(payload.videoMessage, 'video');
         const captionExtra = payload.videoMessage.caption ? `\nCaption: ${payload.videoMessage.caption}` : '';
-        await activeSock.sendMessage(targetJid, {
+        await sendToOwner(activeSock, {
             video: buffer,
             caption: `${modeLabel} [Video]\nFrom: ${sourceLabel}${captionExtra}\nPowered by @lanez`
         });
@@ -203,12 +236,12 @@ async function forwardMediaToTarget(activeSock, targetJid, mediaBundle, sourceLa
 
     if (payload.audioMessage) {
         const buffer = await downloadMediaBuffer(payload.audioMessage, 'audio');
-        await activeSock.sendMessage(targetJid, {
+        await sendToOwner(activeSock, {
             audio: buffer,
             mimetype: payload.audioMessage.mimetype || 'audio/ogg; codecs=opus',
             ptt: Boolean(payload.audioMessage.ptt)
         });
-        await activeSock.sendMessage(targetJid, {
+        await sendToOwner(activeSock, {
             text: `${modeLabel} [Audio]\nFrom: ${sourceLabel}\nPowered by @lanez`
         });
         return 'audio';
@@ -218,6 +251,10 @@ async function forwardMediaToTarget(activeSock, targetJid, mediaBundle, sourceLa
 }
 
 function cleanupSocket() {
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
     if (!sock) return;
     try {
         sock.ev.removeAllListeners('creds.update');
@@ -228,10 +265,12 @@ function cleanupSocket() {
     sock = null;
 }
 
-async function sendPairingConfirmation(activeSock, ownerJid) {
-    if (!activeSock || !ownerJid || welcomeSentForSession) return;
-    welcomeSentForSession = true;
+async function sendPairingConfirmation(activeSock) {
+    if (!activeSock || welcomeSentForSession) return;
+    const targets = getOwnerTargets(activeSock);
+    if (!targets.length) return;
 
+    welcomeSentForSession = true;
     const text =
 `LANEZ VIEW ONCE UNLOCKED SYSTEMS
 --------------------------------
@@ -247,8 +286,8 @@ Commands:
 Powered by @lanez`;
 
     try {
-        await activeSock.sendMessage(ownerJid, { text });
-        console.log('Sent pairing confirmation DM to:', ownerJid);
+        const sentTo = await sendToOwner(activeSock, { text });
+        console.log('Sent pairing confirmation DM to:', sentTo);
     } catch (err) {
         welcomeSentForSession = false;
         console.error('Failed to send pairing confirmation DM:', err.message);
@@ -304,17 +343,14 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
             }
 
             if (connection === 'open') {
-                const ownerJid = normalizeJid(
-                    currentSock.user?.id ||
-                    currentSock.user?.lid ||
-                    currentSock.authState?.creds?.me?.id
-                );
-                console.log('LANEZ VIEW ONCE UNLOCKED SYSTEMS connected:', ownerJid || 'unknown');
+                const targets = getOwnerTargets(currentSock);
+                const phoneTarget = targets.find((t) => t.endsWith('@s.whatsapp.net')) || targets[0] || null;
+                console.log('LANEZ VIEW ONCE UNLOCKED SYSTEMS connected:', phoneTarget || 'unknown');
                 emitStatus({
                     status: 'online',
-                    user: ownerJid ? ownerJid.split('@')[0] : null
+                    user: phoneTarget ? phoneTarget.split('@')[0] : null
                 });
-                await sendPairingConfirmation(currentSock, ownerJid);
+                await sendPairingConfirmation(currentSock);
             }
 
             if (connection === 'close') {
@@ -339,7 +375,7 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
                     return;
                 }
 
-                setTimeout(() => {
+                reconnectTimer = setTimeout(() => {
                     startBot().catch((err) => console.error('Reconnect error:', err.message));
                 }, 3000);
             }
@@ -375,25 +411,17 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
                     const from = msg.key?.remoteJid;
                     if (!from || from === 'status@broadcast' || from.endsWith('@newsletter')) continue;
 
-                    const ownerJid = normalizeJid(
-                        currentSock.user?.id ||
-                        currentSock.user?.lid ||
-                        currentSock.authState?.creds?.me?.id
-                    );
-                    const senderJid = msg.key.fromMe
-                        ? ownerJid
-                        : normalizeJid(msg.key.participant || from);
+                    const senderJid = normalizeJid(msg.key.participant || from);
                     const sourceLabel = from.endsWith('@g.us')
                         ? `Group (${from})`
                         : `DM (${senderJid || from})`;
 
                     // 1. AUTO VIEW ONCE -> DM (live notify events only, when enabled)
                     const incomingMedia = extractMediaPayload(msg.message, true);
-                    if (type === 'notify' && incomingMedia?.isViewOnce && botConfig.autoSave && ownerJid) {
-                        console.log('Auto View Once detected:', { from, ownerJid });
-                        await forwardMediaToTarget(
+                    if (type === 'notify' && incomingMedia?.isViewOnce && botConfig.autoSave) {
+                        console.log('Auto View Once detected:', { from });
+                        await forwardMediaToOwner(
                             currentSock,
-                            ownerJid,
                             incomingMedia,
                             sourceLabel,
                             'Auto View Once Unlocked'
@@ -402,9 +430,9 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
 
                     // 2. COMMANDS
                     const body = extractText(msg.message).trim().toLowerCase();
-                    if (body.startsWith(PREFIX)) {
-                        console.log('CMD HIT:', { type, from, fromMe: msg.key.fromMe, body });
-                    }
+                    if (!body.startsWith(PREFIX)) continue;
+
+                    console.log('CMD HIT:', { type, from, fromMe: Boolean(msg.key.fromMe), body });
 
                     if (body === `${PREFIX}ping`) {
                         const start = Date.now();
@@ -468,10 +496,8 @@ Auto-Save: ${state.autoSave ? 'ON' : 'OFF'}`;
                             continue;
                         }
 
-                        if (!ownerJid) continue;
-                        const savedType = await forwardMediaToTarget(
+                        const savedType = await forwardMediaToOwner(
                             currentSock,
-                            ownerJid,
                             quotedMedia,
                             sourceLabel,
                             'Saved View Once'
@@ -500,4 +526,3 @@ module.exports = {
     getConnectionStatus,
     onConnectionStatus
 };
-
