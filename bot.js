@@ -11,6 +11,7 @@ const fs = require('fs');
 
 const PREFIX = '.';
 const AUTH_FOLDER = path.join(__dirname, 'auth_info_lanez');
+const CONFIG_FILE = path.join(__dirname, 'bot_config.json');
 
 let sock = null;
 let isStarting = false;
@@ -23,10 +24,31 @@ let connectionState = {
 
 const statusListeners = new Set();
 
+function loadConfig() {
+    try {
+        if (fs.existsSync(CONFIG_FILE)) {
+            const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+            return { autoSave: parsed.autoSave !== false };
+        }
+    } catch (_) {}
+    return { autoSave: true };
+}
+
+function saveConfig(cfg) {
+    try {
+        fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf8');
+    } catch (err) {
+        console.error('Failed to save bot_config.json:', err.message);
+    }
+}
+
+let botConfig = loadConfig();
+
 function emitStatus(patch = {}) {
     connectionState = {
         ...connectionState,
         ...patch,
+        autoSave: botConfig.autoSave,
         lastUpdated: Date.now()
     };
     for (const listener of statusListeners) {
@@ -45,7 +67,7 @@ function onConnectionStatus(listener) {
 }
 
 function getConnectionStatus() {
-    return { ...connectionState };
+    return { ...connectionState, autoSave: botConfig.autoSave };
 }
 
 function normalizeJid(rawId) {
@@ -63,35 +85,63 @@ async function downloadMediaBuffer(mediaMsg, type) {
     return Buffer.concat(chunks);
 }
 
-function extractViewOnce(message) {
+function unwrapMessage(message) {
     if (!message) return null;
-
-    const unwrapped =
+    return (
+        message.ephemeralMessage?.message ||
         message.viewOnceMessage?.message ||
         message.viewOnceMessageV2?.message ||
         message.viewOnceMessageV2Extension?.message ||
-        message.ephemeralMessage?.message?.viewOnceMessage?.message ||
-        message.ephemeralMessage?.message?.viewOnceMessageV2?.message ||
-        message.ephemeralMessage?.message?.viewOnceMessageV2Extension?.message ||
-        null;
+        message.documentWithCaptionMessage?.message ||
+        message.editedMessage?.message ||
+        message
+    );
+}
 
-    if (unwrapped) return unwrapped;
+function extractMediaPayload(message, requireViewOnce = false) {
+    if (!message) return null;
 
-    if (message.imageMessage?.viewOnce) return { imageMessage: message.imageMessage };
-    if (message.videoMessage?.viewOnce) return { videoMessage: message.videoMessage };
-    if (message.audioMessage?.viewOnce) return { audioMessage: message.audioMessage };
+    const candidates = [
+        message.viewOnceMessage?.message,
+        message.viewOnceMessageV2?.message,
+        message.viewOnceMessageV2Extension?.message,
+        message.ephemeralMessage?.message?.viewOnceMessage?.message,
+        message.ephemeralMessage?.message?.viewOnceMessageV2?.message,
+        message.ephemeralMessage?.message?.viewOnceMessageV2Extension?.message,
+        message.documentWithCaptionMessage?.message?.viewOnceMessage?.message,
+        message.documentWithCaptionMessage?.message?.viewOnceMessageV2?.message,
+        message.editedMessage?.message?.viewOnceMessage?.message,
+        message.editedMessage?.message?.viewOnceMessageV2?.message
+    ];
+
+    for (const candidate of candidates) {
+        if (candidate && (candidate.imageMessage || candidate.videoMessage || candidate.audioMessage)) {
+            return { payload: candidate, isViewOnce: true };
+        }
+    }
+
+    const inner = unwrapMessage(message);
+    if (!inner) return null;
+
+    if (inner.imageMessage) {
+        const isVO = Boolean(inner.imageMessage.viewOnce);
+        if (!requireViewOnce || isVO) return { payload: { imageMessage: inner.imageMessage }, isViewOnce: isVO };
+    }
+    if (inner.videoMessage) {
+        const isVO = Boolean(inner.videoMessage.viewOnce);
+        if (!requireViewOnce || isVO) return { payload: { videoMessage: inner.videoMessage }, isViewOnce: isVO };
+    }
+    if (inner.audioMessage) {
+        const isVO = Boolean(inner.audioMessage.viewOnce);
+        if (!requireViewOnce || isVO) return { payload: { audioMessage: inner.audioMessage }, isViewOnce: isVO };
+    }
 
     return null;
 }
 
 function extractText(message) {
-    if (!message) return '';
-    const inner =
-        message.ephemeralMessage?.message ||
-        message.viewOnceMessage?.message ||
-        message.viewOnceMessageV2?.message ||
-        message;
-
+    const inner = unwrapMessage(message);
+    if (!inner) return '';
     return (
         inner.conversation ||
         inner.extendedTextMessage?.text ||
@@ -101,6 +151,57 @@ function extractText(message) {
     );
 }
 
+function extractQuotedMessage(message) {
+    const inner = unwrapMessage(message);
+    const ctx =
+        inner?.extendedTextMessage?.contextInfo ||
+        inner?.imageMessage?.contextInfo ||
+        inner?.videoMessage?.contextInfo ||
+        message?.contextInfo ||
+        null;
+
+    return ctx?.quotedMessage ? unwrapMessage(ctx.quotedMessage) : null;
+}
+
+async function forwardMediaToTarget(activeSock, targetJid, mediaBundle, sourceLabel, modeLabel) {
+    const { payload } = mediaBundle;
+
+    if (payload.imageMessage) {
+        const buffer = await downloadMediaBuffer(payload.imageMessage, 'image');
+        const captionExtra = payload.imageMessage.caption ? `\nCaption: ${payload.imageMessage.caption}` : '';
+        await activeSock.sendMessage(targetJid, {
+            image: buffer,
+            caption: `${modeLabel} [Image]\nFrom: ${sourceLabel}${captionExtra}\nPowered by @lanez`
+        });
+        return 'image';
+    }
+
+    if (payload.videoMessage) {
+        const buffer = await downloadMediaBuffer(payload.videoMessage, 'video');
+        const captionExtra = payload.videoMessage.caption ? `\nCaption: ${payload.videoMessage.caption}` : '';
+        await activeSock.sendMessage(targetJid, {
+            video: buffer,
+            caption: `${modeLabel} [Video]\nFrom: ${sourceLabel}${captionExtra}\nPowered by @lanez`
+        });
+        return 'video';
+    }
+
+    if (payload.audioMessage) {
+        const buffer = await downloadMediaBuffer(payload.audioMessage, 'audio');
+        await activeSock.sendMessage(targetJid, {
+            audio: buffer,
+            mimetype: payload.audioMessage.mimetype || 'audio/ogg; codecs=opus',
+            ptt: Boolean(payload.audioMessage.ptt)
+        });
+        await activeSock.sendMessage(targetJid, {
+            text: `${modeLabel} [Audio]\nFrom: ${sourceLabel}\nPowered by @lanez`
+        });
+        return 'audio';
+    }
+
+    return null;
+}
+
 function cleanupSocket() {
     if (!sock) return;
     try {
@@ -108,9 +209,7 @@ function cleanupSocket() {
         sock.ev.removeAllListeners('connection.update');
         sock.ev.removeAllListeners('messages.upsert');
         sock.end(undefined);
-    } catch (_) {
-        // Ignore cleanup errors on already-closed sockets
-    }
+    } catch (_) {}
     sock = null;
 }
 
@@ -122,12 +221,14 @@ async function sendPairingConfirmation(activeSock, ownerJid) {
 `LANEZ VIEW ONCE UNLOCKED SYSTEMS
 --------------------------------
 Status: Paired and Online
+Auto-Save: ${botConfig.autoSave ? 'ON' : 'OFF'}
 
-Your WhatsApp is now linked. Incoming View Once photos, videos, and voice notes are unlocked automatically and sent to this private DM with no command needed.
+Commands:
+- .ping (latency check)
+- Reply to a View Once with .ok (manual save to DM)
+- .autosave on | off (toggle auto View Once -> DM)
 
-Available command: .ping
-
-Acknowledgement: Powered by @lanez`;
+Powered by @lanez`;
 
     try {
         await activeSock.sendMessage(ownerJid, { text });
@@ -149,7 +250,6 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
             ? String(pairingNumber).replace(/[^0-9]/g, '')
             : null;
 
-        // Fresh auth folder when requesting a new pairing code
         if (cleanedNumber) {
             welcomeSentForSession = false;
             cleanupSocket();
@@ -177,12 +277,10 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
         });
 
         sock = currentSock;
-
         currentSock.ev.on('creds.update', saveCreds);
 
         currentSock.ev.on('connection.update', async (update) => {
             if (currentSock !== sock) return;
-
             const { connection, lastDisconnect } = update;
 
             if (connection === 'connecting') {
@@ -190,14 +288,16 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
             }
 
             if (connection === 'open') {
-                const ownerJid = normalizeJid(currentSock.user?.id || currentSock.user?.lid);
+                const ownerJid = normalizeJid(
+                    currentSock.user?.id ||
+                    currentSock.user?.lid ||
+                    currentSock.authState?.creds?.me?.id
+                );
                 console.log('LANEZ VIEW ONCE UNLOCKED SYSTEMS connected:', ownerJid || 'unknown');
-
                 emitStatus({
                     status: 'online',
                     user: ownerJid ? ownerJid.split('@')[0] : null
                 });
-
                 await sendPairingConfirmation(currentSock, ownerJid);
             }
 
@@ -206,7 +306,6 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
                 const isLoggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401;
 
                 console.log('WhatsApp connection closed. Status code:', statusCode || 'unknown');
-
                 emitStatus({
                     status: isLoggedOut ? 'disconnected' : 'connecting',
                     user: isLoggedOut ? null : connectionState.user
@@ -224,14 +323,12 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
                     return;
                 }
 
-                // Reconnect automatically for transient drops (e.g., 515 stream restart after pairing)
                 setTimeout(() => {
                     startBot().catch((err) => console.error('Reconnect error:', err.message));
                 }, 3000);
             }
         });
 
-        // Pairing code flow
         let codeSent = false;
         const deliverCode = async () => {
             if (codeSent || !cleanedNumber || !onCodeGenerated) return;
@@ -252,62 +349,43 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
             setTimeout(deliverCode, 2500);
         }
 
-        // Incoming messages: Auto View Once -> Private DM + Sole command (.ping)
         currentSock.ev.on('messages.upsert', async ({ messages, type }) => {
             if (type !== 'notify' || currentSock !== sock) return;
 
             for (const msg of messages || []) {
                 try {
                     if (!msg?.message) continue;
-
                     const from = msg.key?.remoteJid;
                     if (!from || from === 'status@broadcast') continue;
 
-                    const ownerJid = normalizeJid(currentSock.user?.id || currentSock.user?.lid);
+                    const ownerJid = normalizeJid(
+                        currentSock.user?.id ||
+                        currentSock.user?.lid ||
+                        currentSock.authState?.creds?.me?.id
+                    );
                     const senderJid = msg.key.fromMe
                         ? ownerJid
                         : normalizeJid(msg.key.participant || from);
+                    const sourceLabel = from.endsWith('@g.us')
+                        ? `Group (${from})`
+                        : `DM (${senderJid || from})`;
 
-                    // 1. AUTO VIEW ONCE UNLOCKER (No command required)
-                    const viewOnce = extractViewOnce(msg.message);
-                    if (viewOnce && ownerJid) {
-                        const sourceLabel = from.endsWith('@g.us')
-                            ? `Group (${from})`
-                            : `DM (${senderJid || from})`;
-
-                        if (viewOnce.imageMessage) {
-                            const buffer = await downloadMediaBuffer(viewOnce.imageMessage, 'image');
-                            const captionText = viewOnce.imageMessage.caption
-                                ? `\nCaption: ${viewOnce.imageMessage.caption}`
-                                : '';
-                            await currentSock.sendMessage(ownerJid, {
-                                image: buffer,
-                                caption: `View Once Unlocked [Image]\nFrom: ${sourceLabel}${captionText}\nPowered by @lanez`
-                            });
-                        } else if (viewOnce.videoMessage) {
-                            const buffer = await downloadMediaBuffer(viewOnce.videoMessage, 'video');
-                            const captionText = viewOnce.videoMessage.caption
-                                ? `\nCaption: ${viewOnce.videoMessage.caption}`
-                                : '';
-                            await currentSock.sendMessage(ownerJid, {
-                                video: buffer,
-                                caption: `View Once Unlocked [Video]\nFrom: ${sourceLabel}${captionText}\nPowered by @lanez`
-                            });
-                        } else if (viewOnce.audioMessage) {
-                            const buffer = await downloadMediaBuffer(viewOnce.audioMessage, 'audio');
-                            await currentSock.sendMessage(ownerJid, {
-                                audio: buffer,
-                                mimetype: viewOnce.audioMessage.mimetype || 'audio/ogg; codecs=opus',
-                                ptt: Boolean(viewOnce.audioMessage.ptt)
-                            });
-                            await currentSock.sendMessage(ownerJid, {
-                                text: `View Once Unlocked [Audio]\nFrom: ${sourceLabel}\nPowered by @lanez`
-                            });
-                        }
+                    // 1. AUTO VIEW ONCE -> DM (when enabled)
+                    const incomingMedia = extractMediaPayload(msg.message, true);
+                    if (incomingMedia?.isViewOnce && botConfig.autoSave && ownerJid) {
+                        console.log('Auto View Once detected:', { from, ownerJid });
+                        await forwardMediaToTarget(
+                            currentSock,
+                            ownerJid,
+                            incomingMedia,
+                            sourceLabel,
+                            'Auto View Once Unlocked'
+                        );
                     }
 
-                    // 2. SOLE COMMAND: .ping
+                    // 2. COMMANDS
                     const body = extractText(msg.message).trim().toLowerCase();
+
                     if (body === `${PREFIX}ping`) {
                         const start = Date.now();
                         const sent = await currentSock.sendMessage(
@@ -316,16 +394,63 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
                             { quoted: msg }
                         );
                         const latency = Date.now() - start;
-
-                        const reply = `Pong!\nLatency: ${latency}ms\nAuto View Once: Active\nPowered by @lanez`;
+                        const reply = `Pong!\nLatency: ${latency}ms\nAuto-Save: ${botConfig.autoSave ? 'ON' : 'OFF'}\nPowered by @lanez`;
                         try {
-                            await currentSock.sendMessage(from, {
-                                text: reply,
-                                edit: sent.key
-                            });
+                            await currentSock.sendMessage(from, { text: reply, edit: sent.key });
                         } catch (_) {
                             await currentSock.sendMessage(from, { text: reply }, { quoted: msg });
                         }
+                        continue;
+                    }
+
+                    if (body === `${PREFIX}autosave on` || body === `${PREFIX}autosave off`) {
+                        botConfig.autoSave = body.endsWith('on');
+                        saveConfig(botConfig);
+                        emitStatus({ autoSave: botConfig.autoSave });
+                        await currentSock.sendMessage(
+                            from,
+                            { text: `Auto-Save is now ${botConfig.autoSave ? 'ON' : 'OFF'}.` },
+                            { quoted: msg }
+                        );
+                        continue;
+                    }
+
+                    // Reply-to-save command: .ok
+                    if (body === `${PREFIX}ok`) {
+                        const quoted = extractQuotedMessage(msg.message);
+                        if (!quoted) {
+                            await currentSock.sendMessage(
+                                from,
+                                { text: 'Reply to a View Once photo, video, or audio message with .ok.' },
+                                { quoted: msg }
+                            );
+                            continue;
+                        }
+
+                        const quotedMedia = extractMediaPayload(quoted, false);
+                        if (!quotedMedia) {
+                            await currentSock.sendMessage(
+                                from,
+                                { text: 'No downloadable media found in the replied message.' },
+                                { quoted: msg }
+                            );
+                            continue;
+                        }
+
+                        if (!ownerJid) continue;
+                        const savedType = await forwardMediaToTarget(
+                            currentSock,
+                            ownerJid,
+                            quotedMedia,
+                            sourceLabel,
+                            'Saved View Once'
+                        );
+
+                        await currentSock.sendMessage(
+                            from,
+                            { text: savedType ? `Saved ${savedType} to your private DM.` : 'Could not save media.' },
+                            { quoted: msg }
+                        );
                     }
                 } catch (err) {
                     console.error('Message processing error:', err.message);
