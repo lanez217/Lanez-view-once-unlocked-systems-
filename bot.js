@@ -12,6 +12,7 @@ const fs = require('fs');
 const PREFIX = '.';
 const AUTH_FOLDER = path.join(__dirname, 'auth_info_lanez');
 const CONFIG_FILE = path.join(__dirname, 'bot_config.json');
+const LID_MAP_FILE = path.join(__dirname, 'lid_map.json');
 
 let sock = null;
 let isStarting = false;
@@ -24,26 +25,45 @@ let connectionState = {
 };
 
 const statusListeners = new Set();
+const messageStore = new Map(); // id -> msg
+const seenMsgIds = new Set();   // deduplicate notify/append
 
-function loadConfig() {
+function loadJson(filePath, fallback) {
     try {
-        if (fs.existsSync(CONFIG_FILE)) {
-            const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
-            return { autoSave: parsed.autoSave !== false };
+        if (fs.existsSync(filePath)) {
+            return JSON.parse(fs.readFileSync(filePath, 'utf8'));
         }
     } catch (_) {}
-    return { autoSave: true };
+    return fallback;
 }
 
-function saveConfig(cfg) {
+function saveJson(filePath, data) {
     try {
-        fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf8');
+        fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
     } catch (err) {
-        console.error('Failed to save bot_config.json:', err.message);
+        console.error(`Failed to save ${path.basename(filePath)}:`, err.message);
     }
 }
 
-let botConfig = loadConfig();
+let botConfig = { autoSave: loadJson(CONFIG_FILE, { autoSave: true }).autoSave !== false };
+let lidMap = loadJson(LID_MAP_FILE, {}); // { [lid]: pnJid }
+
+function saveConfig(cfg) {
+    botConfig = { autoSave: cfg.autoSave !== false };
+    saveJson(CONFIG_FILE, botConfig);
+}
+
+function rememberLidMapping(lid, pn) {
+    if (!lid || !pn) return;
+    const cleanLid = String(lid).split(':')[0];
+    const cleanPn = String(pn).split(':')[0];
+    if (cleanLid.endsWith('@lid') && cleanPn.endsWith('@s.whatsapp.net')) {
+        if (lidMap[cleanLid] !== cleanPn) {
+            lidMap[cleanLid] = cleanPn;
+            saveJson(LID_MAP_FILE, lidMap);
+        }
+    }
+}
 
 function emitStatus(patch = {}) {
     connectionState = {
@@ -73,10 +93,31 @@ function getConnectionStatus() {
 
 function normalizeJid(rawId) {
     if (!rawId) return null;
-    const str = String(rawId);
-    if (str.endsWith('@lid')) return str.split(':')[0] + '@lid';
-    const digits = str.split(':')[0].split('@')[0].replace(/[^0-9]/g, '');
+    const str = String(rawId).split(':')[0];
+    if (str.endsWith('@lid')) return lidMap[str] || str;
+    if (str.endsWith('@s.whatsapp.net') || str.endsWith('@g.us')) return str;
+    const digits = str.split('@')[0].replace(/[^0-9]/g, '');
     return digits ? `${digits}@s.whatsapp.net` : null;
+}
+
+function resolveReplyJid(key) {
+    if (!key) return null;
+    const remote = key.remoteJid;
+    const alt = key.remoteJidAlt;
+
+    if (remote && remote.endsWith('@lid')) {
+        if (alt && alt.endsWith('@s.whatsapp.net')) {
+            rememberLidMapping(remote, alt);
+            return alt;
+        }
+        if (lidMap[remote]) return lidMap[remote];
+        return remote;
+    }
+
+    if (remote && alt && alt.endsWith('@lid')) {
+        rememberLidMapping(alt, remote);
+    }
+    return remote || alt || null;
 }
 
 function getOwnerTargets(activeSock) {
@@ -91,6 +132,8 @@ function getOwnerTargets(activeSock) {
     for (const raw of candidates) {
         const clean = String(raw).split(':')[0];
         if (clean && !targets.includes(clean)) targets.push(clean);
+        const mapped = lidMap[clean];
+        if (mapped && !targets.includes(mapped)) targets.push(mapped);
         const norm = normalizeJid(raw);
         if (norm && !targets.includes(norm)) targets.push(norm);
     }
@@ -299,6 +342,23 @@ Powered by @lanez`;
     }
 }
 
+function storeMessage(msg) {
+    const id = msg?.key?.id;
+    if (!id) return false;
+    messageStore.set(id, msg.message);
+    if (messageStore.size > 500) {
+        const firstKey = messageStore.keys().next().value;
+        messageStore.delete(firstKey);
+    }
+    if (seenMsgIds.has(id)) return false;
+    seenMsgIds.add(id);
+    if (seenMsgIds.size > 1000) {
+        const firstSeen = seenMsgIds.values().next().value;
+        seenMsgIds.delete(firstSeen);
+    }
+    return true;
+}
+
 async function startBot(pairingNumber = null, onCodeGenerated = null) {
     if (isStarting && !pairingNumber) {
         return getConnectionStatus();
@@ -334,7 +394,9 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
             auth: state,
             browser: ['Ubuntu', 'Chrome', '20.0.04'],
             markOnlineOnConnect: true,
-            syncFullHistory: false
+            syncFullHistory: false,
+            shouldSyncHistoryMessage: () => false,
+            getMessage: async (key) => messageStore.get(key?.id) || undefined
         });
 
         sock = currentSock;
@@ -418,19 +480,27 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
 
             for (const msg of messages || []) {
                 try {
-                    if (!msg?.message) continue;
-                    const from = msg.key?.remoteJid;
-                    if (!from || from === 'status@broadcast' || from.endsWith('@newsletter')) continue;
+                    if (!msg?.message || !msg?.key) continue;
 
-                    const senderJid = normalizeJid(msg.key.participant || from);
-                    const sourceLabel = from.endsWith('@g.us')
-                        ? `Group (${from})`
-                        : `DM (${senderJid || from})`;
+                    const replyJid = resolveReplyJid(msg.key);
+                    if (!replyJid || replyJid === 'status@broadcast' || replyJid.endsWith('@newsletter')) continue;
+
+                    if (msg.key.participant && msg.key.participantPn) {
+                        rememberLidMapping(msg.key.participant, msg.key.participantPn);
+                    }
+
+                    const isFirstTime = storeMessage(msg);
+                    if (!isFirstTime) continue;
+
+                    const senderJid = normalizeJid(msg.key.participantPn || msg.key.participant || replyJid);
+                    const sourceLabel = replyJid.endsWith('@g.us')
+                        ? `Group (${replyJid})`
+                        : `DM (${senderJid || replyJid})`;
 
                     // 1. AUTO VIEW ONCE -> DM (live notify events only, when enabled)
                     const incomingMedia = extractMediaPayload(msg.message, true);
                     if (type === 'notify' && incomingMedia?.isViewOnce && botConfig.autoSave) {
-                        console.log('Auto View Once detected:', { from });
+                        console.log('Auto View Once detected:', { from: replyJid });
                         await forwardMediaToOwner(
                             currentSock,
                             incomingMedia,
@@ -443,14 +513,14 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
                     const body = extractText(msg.message).trim().toLowerCase();
                     if (!body.startsWith(PREFIX)) continue;
 
-                    console.log('CMD HIT:', { type, from, fromMe: Boolean(msg.key.fromMe), body });
+                    console.log('CMD HIT:', { type, replyJid, fromMe: Boolean(msg.key.fromMe), body });
 
                     if (body === `${PREFIX}ping`) {
                         const start = Date.now();
-                        await currentSock.sendMessage(from, { text: 'Checking latency...' }, { quoted: msg });
+                        await currentSock.sendMessage(replyJid, { text: 'Checking latency...' }, { quoted: msg });
                         const latency = Date.now() - start;
                         const reply = `Pong!\nLatency: ${latency}ms\nAuto-Save: ${botConfig.autoSave ? 'ON' : 'OFF'}\nPowered by @lanez`;
-                        await currentSock.sendMessage(from, { text: reply }, { quoted: msg });
+                        await currentSock.sendMessage(replyJid, { text: reply }, { quoted: msg });
                         continue;
                     }
 
@@ -461,7 +531,7 @@ async function startBot(pairingNumber = null, onCodeGenerated = null) {
 Status: ${state.status}
 User: ${state.user || 'unknown'}
 Auto-Save: ${state.autoSave ? 'ON' : 'OFF'}`;
-                        await currentSock.sendMessage(from, { text: reply }, { quoted: msg });
+                        await currentSock.sendMessage(replyJid, { text: reply }, { quoted: msg });
                         continue;
                     }
 
@@ -470,7 +540,7 @@ Auto-Save: ${state.autoSave ? 'ON' : 'OFF'}`;
                         saveConfig(botConfig);
                         emitStatus({ autoSave: botConfig.autoSave });
                         await currentSock.sendMessage(
-                            from,
+                            replyJid,
                             { text: `Auto-Save is now ${botConfig.autoSave ? 'ON' : 'OFF'}.` },
                             { quoted: msg }
                         );
@@ -481,50 +551,8 @@ Auto-Save: ${state.autoSave ? 'ON' : 'OFF'}`;
                         const quoted = extractQuotedMessage(msg.message);
                         if (!quoted) {
                             await currentSock.sendMessage(
-                                from,
+                                replyJid,
                                 { text: 'Reply to a View Once photo, video, or audio message with .ok.' },
                                 { quoted: msg }
                             );
-                            continue;
-                        }
-
-                        const quotedMedia = extractMediaPayload(quoted, false);
-                        if (!quotedMedia) {
-                            await currentSock.sendMessage(
-                                from,
-                                { text: 'No downloadable media found in the replied message.' },
-                                { quoted: msg }
-                            );
-                            continue;
-                        }
-
-                        const savedType = await forwardMediaToOwner(
-                            currentSock,
-                            quotedMedia,
-                            sourceLabel,
-                            'Saved View Once'
-                        );
-
-                        await currentSock.sendMessage(
-                            from,
-                            { text: savedType ? `Saved ${savedType} to your private DM.` : 'Could not save media.' },
-                            { quoted: msg }
-                        );
-                    }
-                } catch (err) {
-                    console.error('Message processing error:', err.message);
-                }
-            }
-        });
-
-        return getConnectionStatus();
-    } finally {
-        isStarting = false;
-    }
-}
-
-module.exports = {
-    startBot,
-    getConnectionStatus,
-    onConnectionStatus
-};
+                     
