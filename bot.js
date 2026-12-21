@@ -555,4 +555,42 @@ Auto-Save: ${state.autoSave ? 'ON' : 'OFF'}`;
                                 { text: 'Reply to a View Once photo, video, or audio message with .ok.' },
                                 { quoted: msg }
                             );
-                     
+                     continue;
+}
+const quotedMedia = extractMediaPayload(quoted, false);
+if (!quotedMedia) {
+await currentSock.sendMessage(
+replyJid,
+{ text: 'No downloadable media found in the replied message.' },
+{ quoted: msg }
+);
+continue;
+}
+const savedType = await forwardMediaToOwner(
+currentSock,
+quotedMedia,
+sourceLabel,
+'Saved View Once'
+);
+await currentSock.sendMessage(
+replyJid,
+{ text: savedType ? Saved ${savedType} to your private DM. : 'Could not save media.' },
+{ quoted: msg }
+);
+}
+} catch (err) {
+console.error('Message processing error:', err.message);
+}
+}
+});
+return getConnectionStatus();
+} finally {
+isStarting = false;
+}
+}
+module.exports = {
+startBot,
+getConnectionStatus,
+onConnectionStatus
+};
+
